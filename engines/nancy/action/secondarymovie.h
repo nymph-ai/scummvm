@@ -91,6 +91,7 @@ public:
 
 	bool getIsFinished() const { return _isFinished; }
 	bool isAgentBusy() const override { return _playerCursorAllowed == kNoPlayerCursorAllowed; }
+	void setAgentDecisionHold(bool hold);
 
 	Common::Path _videoName;
 	Common::Path _paletteName;
@@ -132,6 +133,8 @@ public:
 
 	// Random-movie state (only populated when _isRandom).
 	bool _isRandom = false;
+	bool _agentDecisionHeld = false;
+	bool _agentDecisionResumePlayback = false;
 	// "RandomMovie" picks any sequence; otherwise it names the starting one.
 	Common::String _startingSequenceName;
 	uint16 _randomPlayerCursorAllowed = kPlayerCursorAllowed;
