@@ -18,6 +18,11 @@ class JSONValue;
 }
 
 namespace Nancy {
+
+namespace Action {
+class PlaySecondaryMovie;
+}
+
 namespace Agent {
 
 class AgentTransport;
@@ -58,6 +63,8 @@ private:
 	void handleLine(const Common::String &line);
 	void handleAction(Common::JSONValue *root);
 	void advancePendingAction();
+	void updateInteractiveDecisionHold();
+	void releaseInteractiveDecisionHold();
 	bool queueActivation(uint recordIndex);
 	bool queueAgentControlActivation(uint recordIndex, const Common::String &controlID);
 	bool queueUIActivation(const Common::String &target);
@@ -86,6 +93,12 @@ private:
 
 	int _activationRecordIndex;
 	uint _activationPanRemaining;
+
+	bool _interactiveDecisionHeld;
+	bool _releaseInteractiveDecisionHoldAfterInput;
+	uint16 _interactiveDecisionSceneID;
+	int _interactiveDecisionRecordIndex;
+	Action::PlaySecondaryMovie *_interactiveDecisionMovie;
 };
 
 } // End of namespace Agent

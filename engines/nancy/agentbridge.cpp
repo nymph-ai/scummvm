@@ -276,7 +276,10 @@ AgentBridge::AgentBridge() :
 		_transport(new AgentTransport()), _tick(0), _clientWasConnected(false), _wasObservationPoint(false),
 		_actionPending(false), _actionInputQueued(false), _actionWaitForScene(false),
 		_actionWaitForPhoneTransition(false), _actionSawPhoneBusy(false), _actionIssuedTick(0),
-		_settleFrames(0), _activationRecordIndex(-1), _activationPanRemaining(0) {}
+		_settleFrames(0), _activationRecordIndex(-1), _activationPanRemaining(0),
+		_interactiveDecisionHeld(false), _releaseInteractiveDecisionHoldAfterInput(false),
+		_interactiveDecisionSceneID(0), _interactiveDecisionRecordIndex(-1),
+		_interactiveDecisionMovie(nullptr) {}
 
 AgentBridge::~AgentBridge() {
 	stop();
@@ -288,6 +291,7 @@ bool AgentBridge::start(uint16 port) {
 }
 
 void AgentBridge::stop() {
+	releaseInteractiveDecisionHold();
 	_transport->stop();
 }
 
@@ -471,6 +475,8 @@ Common::String AgentBridge::buildObservationJSON() {
 			affordance.setVal("hotspot", jsonRect(control.hotspot));
 			affordance.setVal("screen_hotspot", jsonRect(screenRect));
 			affordance.setVal("visible", new Common::JSONValue(keyboardInput || !screenRect.isEmpty()));
+			affordance.setVal("decision_hold", new Common::JSONValue(
+				_interactiveDecisionHeld && _interactiveDecisionRecordIndex == (int)index));
 			affordances.push_back(new Common::JSONValue(affordance));
 		}
 	}
@@ -537,6 +543,12 @@ Common::String AgentBridge::buildObservationJSON() {
 		puzzleStates.push_back(new Common::JSONValue(puzzle));
 	}
 	root.setVal("puzzles", new Common::JSONValue(puzzleStates));
+
+	Common::JSONObject decisionHold;
+	decisionHold.setVal("active", new Common::JSONValue(_interactiveDecisionHeld));
+	if (_interactiveDecisionHeld)
+		decisionHold.setVal("kind", new Common::JSONValue("interactive_video"));
+	root.setVal("decision_hold", new Common::JSONValue(decisionHold));
 
 	Common::JSONObject dialogue;
 	Common::JSONArray choices;
@@ -984,6 +996,8 @@ void AgentBridge::handleAction(Common::JSONValue *rootValue) {
 					delete rootValue;
 					return;
 				}
+				if (_interactiveDecisionHeld && recordIndex == _interactiveDecisionRecordIndex)
+					_releaseInteractiveDecisionHoldAfterInput = true;
 			} else if (!queueActivation(recordIndex)) {
 				_activationRecordIndex = recordIndex;
 				_activationPanRemaining = scene.getViewport().getFrameCount();
@@ -1058,7 +1072,10 @@ void AgentBridge::handleAction(Common::JSONValue *rootValue) {
 			return;
 		}
 		_actionWaitForScene = loadFromMainMenu;
-	} else if (action != "wait") {
+	} else if (action == "wait") {
+		if (_interactiveDecisionHeld)
+			_releaseInteractiveDecisionHoldAfterInput = true;
+	} else {
 		sendError(requestID, "unknown_action", "Unsupported action");
 		delete rootValue;
 		return;
@@ -1082,6 +1099,13 @@ void AgentBridge::advancePendingAction() {
 		return;
 	if (_tick <= _actionIssuedTick)
 		return;
+	if (_releaseInteractiveDecisionHoldAfterInput) {
+		// poll() runs before Scene::handleInput(). Waiting for the following
+		// poll keeps the movie on the exact authored frame until the queued
+		// NancyInput click has passed through the normal human input path.
+		releaseInteractiveDecisionHold();
+		_releaseInteractiveDecisionHoldAfterInput = false;
+	}
 	if (g_nancy->getState() == NancyState::kCredits) {
 		completePendingAction(buildDigest(), true);
 		return;
@@ -1166,8 +1190,78 @@ void AgentBridge::completePendingAction(const StateDigest &after, bool terminal)
 	_actionWaitForScene = false;
 	_actionWaitForPhoneTransition = false;
 	_actionSawPhoneBusy = false;
+	_releaseInteractiveDecisionHoldAfterInput = false;
 	_settleFrames = 0;
-	publishObservation(true);
+	// Let poll() refresh the temporal decision hold before it publishes the
+	// post-action state. Publishing here would expose a transient observation
+	// after releasing an InteractiveVideo frame but before reacquiring its next
+	// authored control.
+	_lastObservationDigest.clear();
+}
+
+void AgentBridge::releaseInteractiveDecisionHold() {
+	if (!_interactiveDecisionHeld)
+		return;
+
+	if (g_nancy && g_nancy->getState() == NancyState::kScene && State::Scene::hasInstance()) {
+		State::Scene &scene = State::Scene::instance();
+		Action::PlaySecondaryMovie *movie = scene.getActiveMovie();
+		if (scene.getSceneInfo().sceneID == _interactiveDecisionSceneID &&
+				movie && movie == _interactiveDecisionMovie) {
+			movie->setAgentDecisionHold(false);
+		}
+	}
+
+	_interactiveDecisionHeld = false;
+	_interactiveDecisionSceneID = 0;
+	_interactiveDecisionRecordIndex = -1;
+	_interactiveDecisionMovie = nullptr;
+	sendEvent("decision_released", "interactive_video");
+}
+
+void AgentBridge::updateInteractiveDecisionHold() {
+	if (!_transport->hasClient() || !g_nancy || g_nancy->getState() != NancyState::kScene ||
+			!State::Scene::hasInstance()) {
+		releaseInteractiveDecisionHold();
+		return;
+	}
+
+	State::Scene &scene = State::Scene::instance();
+	Action::PlaySecondaryMovie *movie = scene.getActiveMovie();
+	if (_interactiveDecisionHeld) {
+		if (scene.getSceneInfo().sceneID != _interactiveDecisionSceneID ||
+				!movie || movie != _interactiveDecisionMovie) {
+			releaseInteractiveDecisionHold();
+		}
+		return;
+	}
+	if (_actionPending || !movie)
+		return;
+
+	Common::Array<Action::ActionRecord *> &records = scene.getActionManager().getActionRecords();
+	for (uint index = 0; index < records.size(); ++index) {
+		Action::ActionRecord *record = records[index];
+		if (!record || !record->_isActive || record->_isDone ||
+				record->getRecordTypeName() != "InteractiveVideo")
+			continue;
+
+		Common::Array<AgentControl> controls;
+		record->getAgentControls(controls);
+		if (controls.empty())
+			continue;
+
+		// InteractiveVideo rectangles can move on every movie frame. Freeze
+		// only the decoder, and only while an agent client owns the bridge, so
+		// the authored human click remains available for a language-model-scale
+		// decision without changing ordinary human gameplay.
+		movie->setAgentDecisionHold(true);
+		_interactiveDecisionHeld = true;
+		_interactiveDecisionSceneID = scene.getSceneInfo().sceneID;
+		_interactiveDecisionRecordIndex = index;
+		_interactiveDecisionMovie = movie;
+		sendEvent("decision_held", "interactive_video");
+		return;
+	}
 }
 
 void AgentBridge::poll() {
@@ -1191,6 +1285,7 @@ void AgentBridge::poll() {
 		handleLine(line);
 
 	advancePendingAction();
+	updateInteractiveDecisionHold();
 	const bool observationPoint = isObservationPoint();
 	if (!_actionPending && observationPoint)
 		publishObservation(!_wasObservationPoint);
