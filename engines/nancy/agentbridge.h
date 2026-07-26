@@ -53,9 +53,20 @@ private:
 		bool operator==(const StateDigest &other) const;
 	};
 
+	struct RecentGameText {
+		Common::String kind;
+		Common::String speaker;
+		Common::String text;
+		uint64 tick = 0;
+	};
+
 	bool isStableDecisionPoint() const;
 	bool isObservationPoint() const;
 	StateDigest buildDigest() const;
+	void sampleVisibleGameText();
+	void appendRecentGameText(const Common::String &kind,
+		const Common::String &speaker, const Common::String &text);
+	void clearRecentGameText();
 	Common::String buildObservationJSON();
 	Common::String buildMainMenuObservationJSON();
 	Common::String buildSaveDialogObservationJSON();
@@ -82,6 +93,8 @@ private:
 	bool _clientWasConnected;
 	bool _wasObservationPoint;
 	Common::String _lastObservationDigest;
+	Common::Array<Common::String> _currentlyVisibleGameText;
+	Common::Array<RecentGameText> _recentGameText;
 
 	bool _actionPending;
 	bool _actionInputQueued;
