@@ -82,6 +82,18 @@ void SaveDialog::registerGraphics() {
 	}
 }
 
+void SaveDialog::getAgentControls(Common::Array<AgentControl> &controls) const {
+	if (!isWaitingForAgentInput())
+		return;
+
+	if (_dialogData->yesDest.isValidRect())
+		controls.push_back(AgentControl("yes", "Yes", _dialogData->yesDest));
+	if (_dialogData->noDest.isValidRect())
+		controls.push_back(AgentControl("no", "No", _dialogData->noDest));
+	if (_dialogData->cancelDest.isValidRect())
+		controls.push_back(AgentControl("cancel", "Cancel", _dialogData->cancelDest));
+}
+
 void SaveDialog::init() {
 	auto *sdlg = GetEngineData(SDLG);
 	assert(sdlg);
