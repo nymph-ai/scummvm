@@ -396,6 +396,10 @@ Common::String AgentBridge::buildObservationJSON() {
 	root.setVal("mode", new Common::JSONValue(mode));
 	root.setVal("settled", new Common::JSONValue(true));
 	root.setVal("input_locked", new Common::JSONValue(false));
+	Common::JSONObject checkpoint;
+	checkpoint.setVal("load_available", new Common::JSONValue(g_nancy->canLoadGameStateCurrently()));
+	checkpoint.setVal("save_available", new Common::JSONValue(g_nancy->canSaveGameStateCurrently()));
+	root.setVal("checkpoint", new Common::JSONValue(checkpoint));
 
 	Common::JSONObject sceneJSON;
 	sceneJSON.setVal("id", jsonInteger(sceneInfo.sceneID));
@@ -584,6 +588,10 @@ Common::String AgentBridge::buildMainMenuObservationJSON() {
 	root.setVal("mode", new Common::JSONValue("main_menu"));
 	root.setVal("settled", new Common::JSONValue(true));
 	root.setVal("input_locked", new Common::JSONValue(false));
+	Common::JSONObject checkpoint;
+	checkpoint.setVal("load_available", new Common::JSONValue(g_nancy->canLoadGameStateCurrently()));
+	checkpoint.setVal("save_available", new Common::JSONValue(false));
+	root.setVal("checkpoint", new Common::JSONValue(checkpoint));
 
 	Common::JSONObject scene;
 	scene.setVal("id", jsonInteger(-1));
@@ -632,6 +640,10 @@ Common::String AgentBridge::buildCreditsObservationJSON() {
 	root.setVal("settled", new Common::JSONValue(true));
 	root.setVal("input_locked", new Common::JSONValue(true));
 	root.setVal("terminal", new Common::JSONValue(true));
+	Common::JSONObject checkpoint;
+	checkpoint.setVal("load_available", new Common::JSONValue(false));
+	checkpoint.setVal("save_available", new Common::JSONValue(false));
+	root.setVal("checkpoint", new Common::JSONValue(checkpoint));
 
 	Common::JSONObject scene;
 	const StateDigest digest = buildDigest();
@@ -1065,8 +1077,17 @@ void AgentBridge::handleAction(Common::JSONValue *rootValue) {
 	} else if (action == "load") {
 		const int slot = jsonInt(object, "slot", -1);
 		const bool loadFromMainMenu = g_nancy->getState() == NancyState::kMainMenu;
-		if (!g_nancy->canLoadGameStateCurrently() || slot < 0 || slot > g_nancy->getMetaEngine()->getMaximumSaveSlot() ||
-			g_nancy->loadGameState(slot).getCode() != Common::kNoError) {
+		if (slot < 0 || slot > g_nancy->getMetaEngine()->getMaximumSaveSlot()) {
+			sendError(requestID, "load_failed", "The requested save slot is invalid");
+			delete rootValue;
+			return;
+		}
+		if (!g_nancy->canLoadGameStateCurrently()) {
+			sendError(requestID, "load_unavailable", "Checkpoint loading is unavailable on the current surface");
+			delete rootValue;
+			return;
+		}
+		if (g_nancy->loadGameState(slot).getCode() != Common::kNoError) {
 			sendError(requestID, "load_failed", "Could not load the requested save slot");
 			delete rootValue;
 			return;
