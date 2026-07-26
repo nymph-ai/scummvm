@@ -12,6 +12,7 @@
 #include "common/array.h"
 #include "common/scummsys.h"
 #include "common/str.h"
+#include "engines/nancy/commontypes.h"
 
 namespace Common {
 class JSONValue;
@@ -57,6 +58,7 @@ private:
 	StateDigest buildDigest() const;
 	Common::String buildObservationJSON();
 	Common::String buildMainMenuObservationJSON();
+	Common::String buildSaveDialogObservationJSON();
 	Common::String buildCreditsObservationJSON();
 	void publishObservation(bool force = false);
 	void sendScreenshot(const Common::String &requestID);
@@ -68,7 +70,9 @@ private:
 	bool queueActivation(uint recordIndex);
 	bool queueAgentControlActivation(uint recordIndex, const Common::String &controlID);
 	bool queueUIActivation(const Common::String &target);
+	bool queueSaveDialogActivation(const Common::String &target);
 	void completePendingAction(const StateDigest &after, bool terminal = false);
+	void failPendingAction(const Common::String &code, const Common::String &message);
 	void sendError(const Common::String &requestID, const Common::String &code,
 		const Common::String &message);
 	void sendEvent(const Common::String &eventType, const Common::String &detail = Common::String());
@@ -81,7 +85,9 @@ private:
 
 	bool _actionPending;
 	bool _actionInputQueued;
-	bool _actionWaitForScene;
+	bool _actionWaitForStateChange;
+	NancyState::NancyState _actionInitialState;
+	uint64 _actionTransitionDeadline;
 	bool _actionWaitForPhoneTransition;
 	bool _actionSawPhoneBusy;
 	uint64 _actionIssuedTick;

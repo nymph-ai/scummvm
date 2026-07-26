@@ -31,6 +31,9 @@
 #include "engines/nancy/enginedata.h"
 #include "engines/nancy/input.h"
 #include "engines/nancy/nancy.h"
+#include "engines/nancy/ui/button.h"
+#include "engines/nancy/state/mainmenu.h"
+#include "engines/nancy/state/savedialog.h"
 #include "engines/nancy/state/scene.h"
 #include "engines/nancy/ui/conversationpopup.h"
 #include "engines/nancy/ui/cellphonepopup.h"
@@ -274,7 +277,8 @@ void AgentTransport::sendLine(const Common::String &line) {
 
 AgentBridge::AgentBridge() :
 		_transport(new AgentTransport()), _tick(0), _clientWasConnected(false), _wasObservationPoint(false),
-		_actionPending(false), _actionInputQueued(false), _actionWaitForScene(false),
+		_actionPending(false), _actionInputQueued(false), _actionWaitForStateChange(false),
+		_actionInitialState(NancyState::kNone), _actionTransitionDeadline(0),
 		_actionWaitForPhoneTransition(false), _actionSawPhoneBusy(false), _actionIssuedTick(0),
 		_settleFrames(0), _activationRecordIndex(-1), _activationPanRemaining(0),
 		_interactiveDecisionHeld(false), _releaseInteractiveDecisionHoldAfterInput(false),
@@ -308,8 +312,12 @@ bool AgentBridge::isStableDecisionPoint() const {
 	if (!g_nancy)
 		return false;
 	if (g_nancy->getState() == NancyState::kMainMenu) {
-		const MENU *menu = GetEngineData(MENU);
-		return menu != nullptr;
+		return State::MainMenu::hasInstance() &&
+			State::MainMenu::instance().isWaitingForAgentInput();
+	}
+	if (g_nancy->getState() == NancyState::kSaveDialog) {
+		return State::SaveDialog::hasInstance() &&
+			State::SaveDialog::instance().isWaitingForAgentInput();
 	}
 	if (g_nancy->getState() != NancyState::kScene || !State::Scene::hasInstance())
 		return false;
@@ -357,6 +365,8 @@ AgentBridge::StateDigest AgentBridge::buildDigest() const {
 Common::String AgentBridge::buildObservationJSON() {
 	if (g_nancy->getState() == NancyState::kMainMenu)
 		return buildMainMenuObservationJSON();
+	if (g_nancy->getState() == NancyState::kSaveDialog)
+		return buildSaveDialogObservationJSON();
 	if (g_nancy->getState() == NancyState::kCredits)
 		return buildCreditsObservationJSON();
 
@@ -668,6 +678,58 @@ Common::String AgentBridge::buildCreditsObservationJSON() {
 	return value.stringify();
 }
 
+Common::String AgentBridge::buildSaveDialogObservationJSON() {
+	Common::JSONObject root;
+	root.setVal("type", new Common::JSONValue("observation"));
+	root.setVal("protocol", new Common::JSONValue("nancy-agent-v1"));
+	root.setVal("tick", jsonInteger(_tick));
+	root.setVal("exposure", new Common::JSONValue("affordance"));
+	root.setVal("mode", new Common::JSONValue("confirmation"));
+	root.setVal("settled", new Common::JSONValue(true));
+	root.setVal("input_locked", new Common::JSONValue(false));
+	Common::JSONObject checkpoint;
+	checkpoint.setVal("load_available", new Common::JSONValue(false));
+	checkpoint.setVal("save_available", new Common::JSONValue(false));
+	root.setVal("checkpoint", new Common::JSONValue(checkpoint));
+
+	Common::JSONObject scene;
+	const StateDigest digest = buildDigest();
+	scene.setVal("id", jsonInteger(State::Scene::hasInstance() ? digest.sceneID : -1));
+	scene.setVal("description", new Common::JSONValue("Confirmation dialog"));
+	scene.setVal("pan_frame", jsonInteger(0));
+	scene.setVal("pan_frames", jsonInteger(0));
+	scene.setVal("panning_type", jsonInteger(0));
+	root.setVal("scene", new Common::JSONValue(scene));
+	root.setVal("inventory", new Common::JSONValue(Common::JSONArray()));
+	root.setVal("held_item", jsonInteger(-1));
+
+	Common::JSONArray affordances;
+	Common::Array<AgentControl> controls;
+	State::SaveDialog::instance().getAgentControls(controls);
+	for (const AgentControl &control : controls) {
+		Common::JSONObject affordance;
+		affordance.setVal("id", new Common::JSONValue(Common::String("save_dialog:") + control.id));
+		affordance.setVal("kind", new Common::JSONValue("confirmation"));
+		affordance.setVal("description", new Common::JSONValue(control.description));
+		affordance.setVal("record_type", new Common::JSONValue("SaveDialogButton"));
+		affordance.setVal("cursor", jsonInteger(CursorManager::kHotspotArrow));
+		affordance.setVal("hotspot", jsonRect(control.hotspot));
+		affordance.setVal("screen_hotspot", jsonRect(control.hotspot));
+		affordance.setVal("visible", new Common::JSONValue(true));
+		affordances.push_back(new Common::JSONValue(affordance));
+	}
+	root.setVal("affordances", new Common::JSONValue(affordances));
+	Common::JSONObject dialogue;
+	dialogue.setVal("choices", new Common::JSONValue(Common::JSONArray()));
+	root.setVal("dialogue", new Common::JSONValue(dialogue));
+	root.setVal("textbox", new Common::JSONValue(Common::JSONArray()));
+	root.setVal("screenshot_id", new Common::JSONValue(Common::String::format("frame-%llu",
+		(unsigned long long)_tick)));
+
+	Common::JSONValue value(root);
+	return value.stringify();
+}
+
 void AgentBridge::publishObservation(bool force) {
 	if (!isObservationPoint() || !_transport->hasClient())
 		return;
@@ -675,6 +737,14 @@ void AgentBridge::publishObservation(bool force) {
 		const Common::String fingerprint = "main_menu:new_game";
 		if (force || fingerprint != _lastObservationDigest) {
 			_transport->sendLine(buildMainMenuObservationJSON());
+			_lastObservationDigest = fingerprint;
+		}
+		return;
+	}
+	if (g_nancy->getState() == NancyState::kSaveDialog) {
+		const Common::String fingerprint = "save_dialog:yes:no:cancel";
+		if (force || fingerprint != _lastObservationDigest) {
+			_transport->sendLine(buildSaveDialogObservationJSON());
 			_lastObservationDigest = fingerprint;
 		}
 		return;
@@ -915,6 +985,22 @@ bool AgentBridge::queueUIActivation(const Common::String &target) {
 	return false;
 }
 
+bool AgentBridge::queueSaveDialogActivation(const Common::String &target) {
+	Common::Array<AgentControl> controls;
+	State::SaveDialog::instance().getAgentControls(controls);
+	for (const AgentControl &control : controls) {
+		if (target != Common::String("save_dialog:") + control.id || !control.hotspot.isValidRect())
+			continue;
+		NancyInput input;
+		input.mousePos = Common::Point(control.hotspot.left + control.hotspot.width() / 2,
+			control.hotspot.top + control.hotspot.height() / 2);
+		input.input = NancyInput::kLeftMouseButtonUp;
+		g_nancy->_input->queueSyntheticInput(input);
+		return true;
+	}
+	return false;
+}
+
 void AgentBridge::handleAction(Common::JSONValue *rootValue) {
 	Common::JSONObject object = rootValue->asObject();
 	const Common::String requestID = jsonString(object, "request_id");
@@ -936,13 +1022,20 @@ void AgentBridge::handleAction(Common::JSONValue *rootValue) {
 	_beforeAction = buildDigest();
 	_actionName = action;
 	_actionInputQueued = true;
-	_actionWaitForScene = false;
+	_actionWaitForStateChange = false;
+	_actionInitialState = g_nancy->getState();
+	_actionTransitionDeadline = 0;
 	_actionWaitForPhoneTransition = false;
 	_actionSawPhoneBusy = false;
 	_activationRecordIndex = -1;
 	_activationPanRemaining = 0;
 	if (g_nancy->getState() == NancyState::kMainMenu && action != "activate" && action != "load" && action != "wait") {
 		sendError(requestID, "unavailable_action", "This action is unavailable at the main menu");
+		delete rootValue;
+		return;
+	}
+	if (g_nancy->getState() == NancyState::kSaveDialog && action != "activate" && action != "wait") {
+		sendError(requestID, "unavailable_action", "This action is unavailable at a confirmation dialog");
 		delete rootValue;
 		return;
 	}
@@ -962,7 +1055,14 @@ void AgentBridge::handleAction(Common::JSONValue *rootValue) {
 				hotspot.top + hotspot.height() / 2);
 			input.input = NancyInput::kLeftMouseButtonUp;
 			g_nancy->_input->queueSyntheticInput(input);
-			_actionWaitForScene = true;
+			_actionWaitForStateChange = true;
+			_actionTransitionDeadline = _tick + 1800;
+		} else if (g_nancy->getState() == NancyState::kSaveDialog) {
+			if (!queueSaveDialogActivation(target)) {
+				sendError(requestID, "invalid_target", "Target is not a current confirmation affordance");
+				delete rootValue;
+				return;
+			}
 		} else if (target.hasPrefix("ui_")) {
 			if (!queueUIActivation(target)) {
 				sendError(requestID, "invalid_target", "UI control is not currently visible and clickable");
@@ -1092,7 +1192,9 @@ void AgentBridge::handleAction(Common::JSONValue *rootValue) {
 			delete rootValue;
 			return;
 		}
-		_actionWaitForScene = loadFromMainMenu;
+		_actionWaitForStateChange = loadFromMainMenu;
+		if (loadFromMainMenu)
+			_actionTransitionDeadline = _tick + 1800;
 	} else if (action == "wait") {
 		if (_interactiveDecisionHeld)
 			_releaseInteractiveDecisionHoldAfterInput = true;
@@ -1131,10 +1233,15 @@ void AgentBridge::advancePendingAction() {
 		completePendingAction(buildDigest(), true);
 		return;
 	}
-	if (_actionWaitForScene) {
-		if (g_nancy->getState() != NancyState::kScene)
+	if (_actionWaitForStateChange) {
+		if (g_nancy->getState() == _actionInitialState) {
+			if (_actionTransitionDeadline && _tick >= _actionTransitionDeadline)
+				failPendingAction("action_transition_timeout",
+					"The accepted action did not leave its initial engine state");
 			return;
-		_actionWaitForScene = false;
+		}
+		_actionWaitForStateChange = false;
+		_actionTransitionDeadline = 0;
 	}
 	if (_actionWaitForPhoneTransition) {
 		const bool phoneBusy = State::Scene::hasInstance() &&
@@ -1208,7 +1315,9 @@ void AgentBridge::completePendingAction(const StateDigest &after, bool terminal)
 
 	_actionPending = false;
 	_actionInputQueued = false;
-	_actionWaitForScene = false;
+	_actionWaitForStateChange = false;
+	_actionInitialState = NancyState::kNone;
+	_actionTransitionDeadline = 0;
 	_actionWaitForPhoneTransition = false;
 	_actionSawPhoneBusy = false;
 	_releaseInteractiveDecisionHoldAfterInput = false;
@@ -1217,6 +1326,20 @@ void AgentBridge::completePendingAction(const StateDigest &after, bool terminal)
 	// post-action state. Publishing here would expose a transient observation
 	// after releasing an InteractiveVideo frame but before reacquiring its next
 	// authored control.
+	_lastObservationDigest.clear();
+}
+
+void AgentBridge::failPendingAction(const Common::String &code, const Common::String &message) {
+	sendError(_actionID, code, message);
+	_actionPending = false;
+	_actionInputQueued = false;
+	_actionWaitForStateChange = false;
+	_actionInitialState = NancyState::kNone;
+	_actionTransitionDeadline = 0;
+	_actionWaitForPhoneTransition = false;
+	_actionSawPhoneBusy = false;
+	_releaseInteractiveDecisionHoldAfterInput = false;
+	_settleFrames = 0;
 	_lastObservationDigest.clear();
 }
 

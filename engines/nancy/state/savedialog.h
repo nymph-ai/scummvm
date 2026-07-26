@@ -47,6 +47,8 @@ public:
 	void process() override;
 	void onStateEnter(const NancyState::NancyState prevState) override;
 	bool onStateExit(const NancyState::NancyState nextState) override;
+	bool isWaitingForAgentInput() const { return _state == kRun && _selected == -1 && _dialogData; }
+	void getAgentControls(Common::Array<AgentControl> &controls) const;
 
 private:
 	void init();

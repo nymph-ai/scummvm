@@ -144,7 +144,15 @@ Common::Error NancyEngine::saveGameStream(Common::WriteStream *stream, bool isAu
 }
 
 bool NancyEngine::canLoadGameStateCurrently(Common::U32String *msg) {
-	return NancySceneState.getActiveConversation() == nullptr &&
+	// Loading from a menu replaces the current scene wholesale. Do not ask the
+	// Scene singleton about transient activity here: instance() constructs a
+	// Scene when none exists, and that phantom instance changes New Game into
+	// the "abandon current game" confirmation path.
+	if (getState() == NancyState::kMainMenu || getState() == NancyState::kLoadSave)
+		return true;
+
+	return State::Scene::hasInstance() &&
+		   NancySceneState.getActiveConversation() == nullptr &&
 		   NancySceneState.getActiveMovie() == nullptr &&
 		   !NancySceneState.isRunningAd();
 }
