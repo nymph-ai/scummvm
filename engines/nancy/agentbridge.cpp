@@ -65,9 +65,10 @@ static Common::JSONValue *jsonRect(const Common::Rect &rect) {
 	return new Common::JSONValue(values);
 }
 
-static Common::String cursorName(CursorManager::CursorType cursor) {
+static Common::String logicalCursorName(CursorManager::CursorType cursor) {
 	switch (cursor) {
 	case CursorManager::kHotspotTalk: return "talk";
+	case CursorManager::kMove: return "exit";
 	case CursorManager::kMoveLeft: return "move_left";
 	case CursorManager::kMoveRight: return "move_right";
 	case CursorManager::kMoveForward: return "move_forward";
@@ -76,11 +77,69 @@ static Common::String cursorName(CursorManager::CursorType cursor) {
 	case CursorManager::kMoveDown: return "move_down";
 	case CursorManager::kRotateCW: return "rotate_clockwise";
 	case CursorManager::kRotateCCW: return "rotate_counterclockwise";
+	case CursorManager::kRotateLeft: return "rotate_left";
+	case CursorManager::kRotateRight: return "rotate_right";
+	case CursorManager::kInvertedRotateRight: return "rotate_right_inverted";
+	case CursorManager::kInvertedRotateLeft: return "rotate_left_inverted";
 	case CursorManager::kExit: return "exit";
+	case CursorManager::kNormal:
 	case CursorManager::kHotspot:
 	case CursorManager::kHotspotArrow: return "inspect";
+	case CursorManager::kNormalArrow: return "ui_arrow";
+	case CursorManager::kDragHand: return "drag";
+	case CursorManager::kDropHand: return "drop";
+	case CursorManager::kPuzzleArrow: return "puzzle_control";
 	default: return Common::String::format("cursor_%d", (int)cursor);
 	}
+}
+
+static Common::String nancy10ScriptCursorName(CursorManager::CursorType cursor) {
+	// Nancy 10-12 action records store CURS type indices, not the legacy
+	// CursorManager::CursorType values. CursorManager resolves the exact same
+	// visible player cursor through resolveNancy10CursorID(); preserve that
+	// semantic distinction in affordance mode instead of reinterpreting the
+	// raw number as a legacy enum.
+	switch ((int)cursor) {
+	case 0: return "inspect";
+	case 1: return "use";
+	case 2: return "locked";
+	case 3: return "talk";
+	case 4: return "ui_arrow";
+	case 5: return "exit";
+	case 6: return "move_left";
+	case 7: return "move_right";
+	case 8: return "move_forward";
+	case 9: return "move_backward";
+	case 10: return "move_up";
+	case 11: return "move_down";
+	case 12: return "rotate_clockwise";
+	case 13: return "rotate_counterclockwise";
+	case 14: return "rotate_right";
+	case 15: return "rotate_left";
+	case 16: return "rotate_right_inverted";
+	case 17: return "rotate_left_inverted";
+	case 18: return "use_item";
+	case 19: return "drag";
+	case 22: return "puzzle_control";
+	case 32: return "drop";
+	default: return Common::String::format("cursor_%d", (int)cursor);
+	}
+}
+
+static Common::String cursorName(const Action::ActionRecord &record) {
+	if (g_nancy && g_nancy->getGameType() >= kGameTypeNancy10 &&
+			g_nancy->getGameType() <= kGameTypeNancy12 &&
+			record.cursorSetFromScript())
+		return nancy10ScriptCursorName(record.getHoverCursor());
+	return logicalCursorName(record.getHoverCursor());
+}
+
+static const char *cursorEncoding(const Action::ActionRecord &record) {
+	if (g_nancy && g_nancy->getGameType() >= kGameTypeNancy10 &&
+			g_nancy->getGameType() <= kGameTypeNancy12 &&
+			record.cursorSetFromScript())
+		return "nancy10-script-type";
+	return "engine-logical";
 }
 
 static Common::String conversationSpeakerName(Action::ConversationSound *conversation) {
@@ -543,10 +602,11 @@ Common::String AgentBridge::buildObservationJSON() {
 			}
 			Common::JSONObject affordance;
 			affordance.setVal("id", new Common::JSONValue(Common::String::format("hs_%u_%u", sceneInfo.sceneID, index)));
-			affordance.setVal("kind", new Common::JSONValue(cursorName(record->getHoverCursor())));
+			affordance.setVal("kind", new Common::JSONValue(cursorName(*record)));
 			affordance.setVal("description", new Common::JSONValue(description));
 			affordance.setVal("record_type", new Common::JSONValue(record->getRecordTypeName()));
 			affordance.setVal("cursor", jsonInteger(record->getHoverCursor()));
+			affordance.setVal("cursor_encoding", new Common::JSONValue(cursorEncoding(*record)));
 			affordance.setVal("hotspot", jsonRect(record->_hotspot));
 			affordance.setVal("screen_hotspot", jsonRect(screenRect));
 			affordance.setVal("visible", new Common::JSONValue(!screenRect.isEmpty()));
