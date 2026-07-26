@@ -83,6 +83,34 @@ static Common::String cursorName(CursorManager::CursorType cursor) {
 	}
 }
 
+static Common::String conversationSpeakerName(Action::ConversationSound *conversation) {
+	if (!conversation || !g_nancy)
+		return Common::String();
+
+	const int characterID = conversation->getAgentSpeakerCharacterID();
+	if (g_nancy->getGameType() == kGameTypeNancy11) {
+		// This is the authored Nancy 11 conversation-character table already
+		// compiled into nancy.dat. Character identity is visible to a human
+		// during the active conversation; no dependency or future effect is
+		// exposed.
+		static const char *const names[] = {
+			"Mrs. Leticia Drake",
+			"Jane Penvellyn",
+			"Nigel Mookerjee",
+			"Ethel Bossiny",
+			"Linda Penvellyn",
+			"Loulou",
+			"Mrs. Petrov",
+			"Paliki Vadas",
+			"Ned Nickerson",
+			"Hugh Penvellyn"
+		};
+		if (characterID >= 0 && characterID < (int)ARRAYSIZE(names))
+			return names[characterID];
+	}
+	return Common::String();
+}
+
 static Common::String jsonString(Common::JSONObject &object, const char *key) {
 	Common::JSONValue *value = object.getValOrDefault(key, nullptr);
 	return value && value->isString() ? value->asString() : Common::String();
@@ -362,6 +390,60 @@ AgentBridge::StateDigest AgentBridge::buildDigest() const {
 	return digest;
 }
 
+void AgentBridge::appendRecentGameText(const Common::String &kind,
+		const Common::String &speaker, const Common::String &text) {
+	if (text.empty())
+		return;
+	for (const Common::String &visible : _currentlyVisibleGameText) {
+		if (visible == text)
+			return;
+	}
+
+	RecentGameText receipt;
+	receipt.kind = kind;
+	receipt.speaker = speaker;
+	receipt.text = text;
+	receipt.tick = _tick;
+	_recentGameText.push_back(receipt);
+	while (_recentGameText.size() > 32)
+		_recentGameText.remove_at(0);
+}
+
+void AgentBridge::sampleVisibleGameText() {
+	Common::Array<Common::String> current;
+	if (!g_nancy || g_nancy->getState() != NancyState::kScene ||
+			!State::Scene::hasInstance()) {
+		_currentlyVisibleGameText.clear();
+		return;
+	}
+
+	State::Scene &scene = State::Scene::instance();
+	Action::ConversationSound *conversation = scene.getActiveConversation();
+	if (conversation && !conversation->getCaptionText().empty()) {
+		const Common::String &caption = conversation->getCaptionText();
+		appendRecentGameText("dialogue", conversationSpeakerName(conversation), caption);
+		current.push_back(caption);
+	}
+	for (const Common::String &line : scene.getTextbox().getTextLines()) {
+		bool alreadyCurrent = false;
+		for (const Common::String &value : current) {
+			if (value == line) {
+				alreadyCurrent = true;
+				break;
+			}
+		}
+		if (alreadyCurrent)
+			continue;
+		appendRecentGameText("textbox", Common::String(), line);
+		current.push_back(line);
+	}
+	_currentlyVisibleGameText = current;
+}
+
+void AgentBridge::clearRecentGameText() {
+	_recentGameText.clear();
+}
+
 Common::String AgentBridge::buildObservationJSON() {
 	if (g_nancy->getState() == NancyState::kMainMenu)
 		return buildMainMenuObservationJSON();
@@ -567,6 +649,7 @@ Common::String AgentBridge::buildObservationJSON() {
 	Common::JSONObject dialogue;
 	Common::JSONArray choices;
 	if (conversation) {
+		dialogue.setVal("speaker", new Common::JSONValue(conversationSpeakerName(conversation)));
 		dialogue.setVal("caption", new Common::JSONValue(conversation->getCaptionText()));
 		for (uint i = 0; i < conversation->getVisibleResponseCount(); ++i) {
 			Common::JSONObject choice;
@@ -582,6 +665,16 @@ Common::String AgentBridge::buildObservationJSON() {
 	for (const Common::String &line : scene.getTextbox().getTextLines())
 		textbox.push_back(new Common::JSONValue(line));
 	root.setVal("textbox", new Common::JSONValue(textbox));
+	Common::JSONArray recentGameText;
+	for (const RecentGameText &receipt : _recentGameText) {
+		Common::JSONObject item;
+		item.setVal("kind", new Common::JSONValue(receipt.kind));
+		item.setVal("speaker", new Common::JSONValue(receipt.speaker));
+		item.setVal("text", new Common::JSONValue(receipt.text));
+		item.setVal("tick", jsonInteger(receipt.tick));
+		recentGameText.push_back(new Common::JSONValue(item));
+	}
+	root.setVal("recent_game_text", new Common::JSONValue(recentGameText));
 	root.setVal("screenshot_id", new Common::JSONValue(Common::String::format("frame-%llu",
 		(unsigned long long)_tick)));
 
@@ -738,6 +831,7 @@ void AgentBridge::publishObservation(bool force) {
 		if (force || fingerprint != _lastObservationDigest) {
 			_transport->sendLine(buildMainMenuObservationJSON());
 			_lastObservationDigest = fingerprint;
+			clearRecentGameText();
 		}
 		return;
 	}
@@ -746,6 +840,7 @@ void AgentBridge::publishObservation(bool force) {
 		if (force || fingerprint != _lastObservationDigest) {
 			_transport->sendLine(buildSaveDialogObservationJSON());
 			_lastObservationDigest = fingerprint;
+			clearRecentGameText();
 		}
 		return;
 	}
@@ -756,6 +851,7 @@ void AgentBridge::publishObservation(bool force) {
 				sendEvent("credits_entered");
 			_transport->sendLine(buildCreditsObservationJSON());
 			_lastObservationDigest = fingerprint;
+			clearRecentGameText();
 		}
 		return;
 	}
@@ -808,9 +904,14 @@ void AgentBridge::publishObservation(bool force) {
 		fingerprint += Common::String::format("|ui:%s:%s", control.id.c_str(), control.description.c_str());
 	for (const Common::String &line : scene.getTextbox().getTextLines())
 		fingerprint += line;
+	for (const RecentGameText &receipt : _recentGameText)
+		fingerprint += Common::String::format("|recent:%llu:%s:%s:%s",
+			(unsigned long long)receipt.tick, receipt.kind.c_str(),
+			receipt.speaker.c_str(), receipt.text.c_str());
 	if (force || fingerprint != _lastObservationDigest) {
 		_transport->sendLine(buildObservationJSON());
 		_lastObservationDigest = fingerprint;
+		clearRecentGameText();
 	}
 }
 
@@ -1412,6 +1513,7 @@ void AgentBridge::poll() {
 	++_tick;
 	Common::Array<Common::String> lines;
 	_transport->poll(lines);
+	sampleVisibleGameText();
 
 	const bool connected = _transport->hasClient();
 	if (connected && !_clientWasConnected) {
