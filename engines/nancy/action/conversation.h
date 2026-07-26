@@ -50,6 +50,20 @@ public:
 	virtual bool isVideoDonePlaying() { return true; }
 	bool isViewportRelative() const override { return true; }
 
+	// Agent-facing dialogue data is limited to text already presented to the
+	// player. Response indices are the visible UI order, not script indices.
+	bool isWaitingForResponse();
+	const Common::String &getCaptionText() const { return _text; }
+	int getAgentSpeakerCharacterID() const {
+		if (_conditionalResponseCharacterID != _noResponse)
+			return _conditionalResponseCharacterID;
+		if (_goodbyeResponseCharacterID != _noResponse)
+			return _goodbyeResponseCharacterID;
+		return -1;
+	}
+	uint getVisibleResponseCount() const;
+	const Common::String &getVisibleResponseText(uint index) const;
+
 protected:
 	struct ConversationFlag {
 		byte type;

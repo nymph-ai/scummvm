@@ -624,6 +624,22 @@ void PlaySecondaryMovie::onPause(bool pause) {
 	RenderActionRecord::onPause(pause);
 }
 
+void PlaySecondaryMovie::setAgentDecisionHold(bool hold) {
+	if (hold == _agentDecisionHeld)
+		return;
+
+	if (hold) {
+		_agentDecisionResumePlayback = _decoder.isPlaying();
+		_decoder.pauseVideo(true);
+		_agentDecisionHeld = true;
+	} else {
+		if (_agentDecisionResumePlayback)
+			_decoder.pauseVideo(false);
+		_agentDecisionHeld = false;
+		_agentDecisionResumePlayback = false;
+	}
+}
+
 void PlaySecondaryMovie::execute() {
 	switch (_state) {
 	case kBegin:
