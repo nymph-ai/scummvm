@@ -367,6 +367,7 @@ AgentBridge::AgentBridge() :
 		_actionPending(false), _actionInputQueued(false), _actionWaitForStateChange(false),
 		_actionInitialState(NancyState::kNone), _actionTransitionDeadline(0),
 		_actionWaitForPhoneTransition(false), _actionSawPhoneBusy(false), _actionIssuedTick(0),
+		_actionLastMutationTick(0),
 		_settleFrames(0), _activationRecordIndex(-1), _activationPanRemaining(0),
 		_interactiveDecisionHeld(false), _releaseInteractiveDecisionHoldAfterInput(false),
 		_interactiveDecisionSceneID(0), _interactiveDecisionRecordIndex(-1),
@@ -392,7 +393,8 @@ bool AgentBridge::isRunning() const {
 
 bool AgentBridge::StateDigest::operator==(const StateDigest &other) const {
 	return sceneID == other.sceneID && frameID == other.frameID &&
-		heldItem == other.heldItem && inventory == other.inventory;
+		heldItem == other.heldItem && inventory == other.inventory &&
+		backgroundResource == other.backgroundResource;
 }
 
 bool AgentBridge::isStableDecisionPoint() const {
@@ -439,6 +441,8 @@ AgentBridge::StateDigest AgentBridge::buildDigest() const {
 	digest.sceneID = scene.getSceneInfo().sceneID;
 	digest.frameID = scene.getSceneInfo().frameID;
 	digest.heldItem = scene.getHeldItem();
+	digest.backgroundResource =
+		scene.getSceneSummary().videoFile.toString(Common::Path::kNativeSeparator);
 	const INV *inventory = GetEngineData(INV);
 	if (inventory) {
 		for (uint i = 0; i < inventory->itemDescriptions.size(); ++i) {
@@ -555,6 +559,14 @@ Common::String AgentBridge::buildObservationJSON() {
 	Common::JSONObject sceneJSON;
 	sceneJSON.setVal("id", jsonInteger(sceneInfo.sceneID));
 	sceneJSON.setVal("description", new Common::JSONValue(scene.getSceneSummary().description));
+	// The currently rendered background resource is fair present-tense scene
+	// identity. It gives a structured client the same room/object vocabulary a
+	// human could infer from the visible art without exposing any unobserved
+	// scene, dependency, flag, or future transition.
+	sceneJSON.setVal("background_resource", new Common::JSONValue(
+		scene.getSceneSummary().videoFile.toString(Common::Path::kNativeSeparator)));
+	sceneJSON.setVal("background_resource_provenance",
+		new Common::JSONValue("current-rendered-scene"));
 	sceneJSON.setVal("pan_frame", jsonInteger(scene.getViewport().getCurFrame()));
 	sceneJSON.setVal("pan_frames", jsonInteger(scene.getViewport().getFrameCount()));
 	sceneJSON.setVal("panning_type", jsonInteger(scene.getSceneSummary().panningType));
@@ -916,8 +928,8 @@ void AgentBridge::publishObservation(bool force) {
 		return;
 	}
 	const StateDigest digest = buildDigest();
-	Common::String fingerprint = Common::String::format("%u:%u:%d:%s", digest.sceneID,
-		digest.frameID, digest.heldItem, digest.inventory.c_str());
+	Common::String fingerprint = Common::String::format("%u:%u:%d:%s:%s", digest.sceneID,
+		digest.frameID, digest.heldItem, digest.inventory.c_str(), digest.backgroundResource.c_str());
 	Action::ConversationSound *conversation = State::Scene::instance().getActiveConversation();
 	if (conversation) {
 		fingerprint += conversation->getCaptionText();
@@ -1367,6 +1379,7 @@ void AgentBridge::handleAction(Common::JSONValue *rootValue) {
 
 	_actionPending = true;
 	_actionIssuedTick = _tick;
+	_actionLastMutationTick = _tick;
 	_settleFrames = 0;
 
 	Common::JSONObject ack;
@@ -1428,12 +1441,14 @@ void AgentBridge::advancePendingAction() {
 		if (queueActivation(_activationRecordIndex)) {
 			_actionInputQueued = true;
 			_actionIssuedTick = _tick;
+			noteActionMutation();
 		} else if (_activationPanRemaining > 0) {
 			NancyInput input;
 			input.mousePos = g_nancy->getEventManager()->getMousePos();
 			input.input = NancyInput::kMoveLeft | NancyInput::kMoveFastModifier;
 			g_nancy->_input->queueSyntheticInput(input);
 			--_activationPanRemaining;
+			noteActionMutation();
 		} else {
 			sendError(_actionID, "target_not_visible", "Hotspot did not become visible after a full panorama rotation");
 			_actionPending = false;
@@ -1445,16 +1460,29 @@ void AgentBridge::advancePendingAction() {
 		_settleFrames = 0;
 		return;
 	}
-
 	const StateDigest digest = buildDigest();
 	if (_settleFrames == 0 || !(digest == _settleCandidate)) {
+		noteActionMutation();
 		_settleCandidate = digest;
 		_settleFrames = 1;
 		return;
 	}
 
-	if (++_settleFrames >= 2)
+	++_settleFrames;
+	// A record may become locally idle before an authored, delayed scene
+	// transition fires. Two identical frames therefore do not constitute a
+	// decision boundary. Require one second of engine-poll quiet after input or
+	// any observable mutation so action_completed always describes the final
+	// human-visible state, not an actionable transient.
+	if (_tick - _actionLastMutationTick >= 60)
 		completePendingAction(digest);
+}
+
+void AgentBridge::noteActionMutation() {
+	if (!_actionPending)
+		return;
+	_actionLastMutationTick = _tick;
+	_settleFrames = 0;
 }
 
 void AgentBridge::completePendingAction(const StateDigest &after, bool terminal) {
@@ -1463,6 +1491,8 @@ void AgentBridge::completePendingAction(const StateDigest &after, bool terminal)
 	result.setVal("pan_changed", new Common::JSONValue(_beforeAction.frameID != after.frameID));
 	result.setVal("inventory_changed", new Common::JSONValue(_beforeAction.inventory != after.inventory));
 	result.setVal("held_item_changed", new Common::JSONValue(_beforeAction.heldItem != after.heldItem));
+	result.setVal("background_changed",
+		new Common::JSONValue(_beforeAction.backgroundResource != after.backgroundResource));
 	result.setVal("terminal", new Common::JSONValue(terminal));
 
 	Common::JSONObject root;
@@ -1599,14 +1629,17 @@ void AgentBridge::poll() {
 }
 
 void AgentBridge::notifySceneChange(uint16 sceneID) {
+	noteActionMutation();
 	sendEvent("scene_change_requested", Common::String::format("scene:%u", sceneID));
 }
 
 void AgentBridge::notifySceneEntered(uint16 sceneID) {
+	noteActionMutation();
 	sendEvent("scene_entered", Common::String::format("scene:%u", sceneID));
 }
 
 void AgentBridge::notifyItemChanged(const char *eventType, int16 itemID) {
+	noteActionMutation();
 	const INV *inventory = GetEngineData(INV);
 	Common::String detail = Common::String::format("item:%d", itemID);
 	if (inventory && itemID >= 0 && (uint)itemID < inventory->itemDescriptions.size())
@@ -1616,6 +1649,7 @@ void AgentBridge::notifyItemChanged(const char *eventType, int16 itemID) {
 
 void AgentBridge::notifyEventFlagChanged() {
 	// Affordance mode deliberately withholds flag identifiers and values.
+	noteActionMutation();
 	sendEvent("state_changed");
 }
 

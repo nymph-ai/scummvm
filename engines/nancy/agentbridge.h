@@ -49,6 +49,7 @@ private:
 		uint16 frameID = 0;
 		int16 heldItem = -1;
 		Common::String inventory;
+		Common::String backgroundResource;
 
 		bool operator==(const StateDigest &other) const;
 	};
@@ -76,6 +77,7 @@ private:
 	void handleLine(const Common::String &line);
 	void handleAction(Common::JSONValue *root);
 	void advancePendingAction();
+	void noteActionMutation();
 	void updateInteractiveDecisionHold();
 	void releaseInteractiveDecisionHold();
 	bool queueActivation(uint recordIndex);
@@ -104,6 +106,7 @@ private:
 	bool _actionWaitForPhoneTransition;
 	bool _actionSawPhoneBusy;
 	uint64 _actionIssuedTick;
+	uint64 _actionLastMutationTick;
 	Common::String _actionID;
 	Common::String _actionName;
 	StateDigest _beforeAction;

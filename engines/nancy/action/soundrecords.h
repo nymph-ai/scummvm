@@ -103,6 +103,9 @@ public:
 
 	void readData(Common::SeekableReadStream &stream) override;
 	void execute() override;
+	bool isAgentBusy() const override {
+		return _sceneChange.sceneID != kNoScene && _state != kBegin;
+	}
 
 	SoundDescription _sound;
 	SoundEffectDescription *_soundEffect = nullptr;
